@@ -20,17 +20,43 @@ jobs:
 
           ZIP=$(find . -maxdepth 2 -type f -name 'LuxeDLC_v4_Modules_Strings_Obfuscated_v2.zip' -not -path './.git/*' | head -n 1)
 
-          mkdir -p _project
-
-          if [ -n "$ZIP" ]; then
-            echo "Using ZIP: $ZIP"
-            unzip -q -o "$ZIP" -d _project
-          else
+          if [ -z "$ZIP" ]; then
             echo "ERROR: LuxeDLC_v4_Modules_Strings_Obfuscated_v2.zip not found!"
-            echo "Files in repo:"
             ls -la
             exit 1
           fi
+
+          echo "Using ZIP: $ZIP"
+          mkdir -p _project
+
+          python3 - "$ZIP" <<'PYEOF'
+          import sys, zipfile, os
+
+          def fix(n):
+              for _ in range(5):
+                  try:
+                      n2 = n.encode('cp437').decode('utf-8')
+                  except Exception:
+                      break
+                  if n2 == n:
+                      break
+                  n = n2
+              return n
+
+          z = zipfile.ZipFile(sys.argv[1])
+          for i in z.infolist():
+              name = fix(i.filename)
+              if name.startswith('/') or '..' in name.split('/'):
+                  continue
+              dest = os.path.join('_project', name)
+              if name.endswith('/'):
+                  os.makedirs(dest, exist_ok=True)
+                  continue
+              os.makedirs(os.path.dirname(dest), exist_ok=True)
+              with z.open(i) as s, open(dest, 'wb') as d:
+                  d.write(s.read())
+          print("Extracted OK")
+          PYEOF
 
           chmod -R u+rwX _project
 
