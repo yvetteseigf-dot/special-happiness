@@ -1,0 +1,109 @@
+name: Build LuxeDLC V4
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate and Extract Project
+        shell: bash
+        run: |
+          set -e
+
+          ZIP=$(find . -maxdepth 2 -type f -name 'LuxeDLC_v4_Modules_Strings_Obfuscated_v2.zip' -not -path './.git/*' | head -n 1)
+
+          mkdir -p _project
+
+          if [ -n "$ZIP" ]; then
+            echo "Using ZIP: $ZIP"
+            unzip -q -o "$ZIP" -d _project
+          else
+            echo "ERROR: LuxeDLC_v4_Modules_Strings_Obfuscated_v2.zip not found!"
+            echo "Files in repo:"
+            ls -la
+            exit 1
+          fi
+
+          chmod -R u+rwX _project
+
+          GRADLE_FILE=$(find _project -maxdepth 3 -type f \( -name build.gradle -o -name build.gradle.kts \) | head -n 1)
+
+          if [ -z "$GRADLE_FILE" ]; then
+            echo "ERROR: Gradle build file not found!"
+            exit 1
+          fi
+
+          PROJECT=$(dirname "$GRADLE_FILE")
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "Project root: $PROJECT"
+
+      - name: Patch build.gradle (Nether Pathfinder)
+        shell: bash
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          if [ ! -f build.gradle ]; then
+            echo "No build.gradle, skipping patch"
+            exit 0
+          fi
+          python3 - <<'PYEOF'
+          p = 'build.gradle'
+          s = open(p, encoding='utf-8').read()
+          old1 = "    compileOnly files('libs/compile/nether-pathfinder-1.6.jar')\n"
+          old2 = "    embeddedPathfinder files('libs/compile/nether-pathfinder-1.6.jar')\n"
+          new = (
+              "    def localPathfinder = file('libs/compile/nether-pathfinder-1.6.jar')\n"
+              "    if (localPathfinder.exists()) {\n"
+              "        compileOnly files(localPathfinder)\n"
+              "        embeddedPathfinder files(localPathfinder)\n"
+              "    } else {\n"
+              "        compileOnly 'dev.babbaj:nether-pathfinder:1.6'\n"
+              "        embeddedPathfinder('dev.babbaj:nether-pathfinder:1.6') { transitive = false }\n"
+              "    }\n"
+          )
+          if old1 in s and old2 in s:
+              s = s.replace(old1, new, 1).replace(old2, "", 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print("build.gradle patched")
+          else:
+              print("Already patched or pattern not found, skipping")
+          PYEOF
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build LuxeDLC
+        working-directory: ${{ env.PROJECT }}
+        shell: bash
+        run: |
+          if [ -f gradlew ]; then
+            sed -i 's/\r$//' gradlew
+            chmod +x gradlew
+            ./gradlew build --no-daemon --stacktrace
+          else
+            gradle build --no-daemon --stacktrace
+          fi
+
+      - name: Upload LuxeDLC V4 JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuxeDLC-V4-Fabric
+          path: |
+            ${{ env.PROJECT }}/build/libs/*.jar
+            !${{ env.PROJECT }}/build/libs/*-sources.jar
+            !${{ env.PROJECT }}/build/libs/*-dev.jar
+          if-no-files-found: error
+          retention-days: 30
